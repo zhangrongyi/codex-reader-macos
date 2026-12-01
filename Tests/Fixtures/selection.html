@@ -1,0 +1,7 @@
+<!DOCTYPE html><meta charset=utf-8><title>Codex Reader Selection Test</title><style>body{font:22px sans-serif;margin:40px}.sr-only{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}</style>
+<section aria-label="Conversation" class="thread-scroll-container" role="region"><div role="group" aria-label="turns">
+<h3 class="sr-only">ChatGPT said:</h3><p class="Paragraph-test">首次重复片段。确认第二次命中。</p>
+<p class="Paragraph-test">在这里<span id="start">重复片段</span>，接下去。</p><ol><li>列表项。</li></ol><pre class="CodeBlock-test">print(42)</pre><p class="Paragraph-test">本条回复结束。</p><button>Copy</button>
+<h3 class="sr-only">You said:</h3><p class="bg-user-message">绝不能读到这句。</p>
+<h3 class="sr-only">ChatGPT said:</h3><p class="Paragraph-test">也不应读到这里。</p></div></section>
+<script>onload=()=>{let r=document.createRange(),n=document.querySelector('#start').firstChild;r.setStart(n,0);r.setEnd(n,2);getSelection().removeAllRanges();getSelection().addRange(r)}</script>
