@@ -129,13 +129,15 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       return
     }
     dismissed = nil
+    let scope = ReadingScope.current()
+    let toEnd = scope == .replyEnd && item.body?.confirmedEnd == true
+    button.title = toEnd ? "从这里朗读" : "仅读选区"
+    button.toolTip = toEnd ? "从选区首字读到本条回复结尾" : "只朗读当前选中的文字"
     if bubble.isVisible, let previous, CFEqual(previous.range, item.range),
       previous.bounds == item.bounds
     {
       return
     }
-    button.title = item.body?.confirmedEnd != true ? "仅读选区" : "从这里朗读"
-    button.toolTip = item.body?.confirmedEnd != true ? "未能确定回复结尾，请选中要朗读的完整范围。" : "从选区首字读到本条回复结尾"
     guard let primary = NSScreen.screens.first else {
       bubble.orderOut(nil)
       return
@@ -191,7 +193,7 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     dismissed = current.range
     bubble.orderOut(nil)
-    guard let text = current.textToRead() else {
+    guard let text = current.textToRead(.current()) else {
       popupError("无法确认回复结尾。请选中完整范围。", fallback: current.selected)
       return
     }

@@ -11,7 +11,7 @@ git clone https://github.com/zhangrongyi/codex-reader-macos.git
 cd codex-reader-macos
 ./scripts/build-app.sh
 mkdir -p ~/Applications
-ditto build/CodexReader.app ~/Applications/CodexReader.app
+ditto .build/app/CodexReader.app ~/Applications/CodexReader.app
 open ~/Applications/CodexReader.app
 ```
 
@@ -19,7 +19,7 @@ open ~/Applications/CodexReader.app
 
 ## 使用
 
-1. 在 Codex 回复里选中想从哪里开始听的文字。点选区旁的「从这里朗读」。若客户端仅公开了选区，按钮会显示「仅读选区」，此时可选中整段目标文字。
+1. 在「声音与权限… → 朗读范围」选择「仅读选中文字」或「从选区读到回复结尾」。回到 Codex 划词，点击选区旁的「仅读选区」或「从这里朗读」。设置会自动保存，默认从选区读到本条回复结尾。若客户端仅公开了选区，两种模式都会仅读选中文字。
 2. 点菜单栏气泡暂停、继续、停止或切换 0.75× 至 2× 播放速度。变速会即时生效。朗读过程中重新划词并点击，即可切换起点。
 3. 默认使用本机语音。选择已安装的中文音色即可离线朗读。云端语音需自行提供服务商凭证。
 

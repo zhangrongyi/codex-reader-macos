@@ -175,6 +175,15 @@ enum ReplyBoundary {
   }
 }
 
+enum ReadingScope: String {
+  case selection, replyEnd
+
+  static let preferenceKey = "readingScope"
+  static func current(_ defaults: UserDefaults = .standard) -> Self {
+    defaults.string(forKey: preferenceKey).flatMap(Self.init(rawValue:)) ?? .replyEnd
+  }
+}
+
 struct ReadingSelection {
   let range: AXTextMarkerRange
   let web: AXUIElement
@@ -184,8 +193,8 @@ struct ReadingSelection {
   let bounds: CGRect
   let body: ReplyBoundary.Body?
 
-  func textToRead() -> String? {
-    guard let body, body.confirmedEnd else { return selected }
+  func textToRead(_ scope: ReadingScope) -> String? {
+    guard scope == .replyEnd, let body, body.confirmedEnd else { return selected }
     var parts: [String] = []
     for (index, block) in body.blocks.enumerated() where index >= body.startBlock {
       // Use the table content itself, excluding its adjacent copy/export controls.

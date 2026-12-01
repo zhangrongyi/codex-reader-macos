@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SettingsView: View {
   @ObservedObject var playback: Playback
+  @AppStorage(ReadingScope.preferenceKey) var readingScope = ReadingScope.replyEnd
   @AppStorage("provider") var provider = SpeechProvider.current()
   @AppStorage("doubaoSpeaker") var speaker = DoubaoVoice.speakers[0].0
   @AppStorage("doubaoCustomSpeaker") var customSpeaker = ""
@@ -28,7 +29,10 @@ struct SettingsView: View {
   var body: some View {
     Form {
       Section("划词朗读") {
-        Text("在 Codex 回复中选中起点，点「从这里朗读」。")
+        Picker("朗读范围", selection: $readingScope) {
+          Text("仅读选中文字").tag(ReadingScope.selection)
+          Text("从选区读到回复结尾").tag(ReadingScope.replyEnd)
+        }.pickerStyle(.segmented)
         HStack {
           Label(
             trusted ? "辅助功能已授权" : "需要辅助功能权限来定位选区",
