@@ -101,7 +101,14 @@ final class ReaderTests: XCTestCase {
       throw XCTSkip(
         "Set READER_FIXTURE_PID to a Chromium process displaying Tests/Fixtures/selection.html")
     }
-    let item = try XCTUnwrap(SelectionReader().read(pid: pid, codex: true))
+    let reader = SelectionReader()
+    let deadline = Date().addingTimeInterval(8)
+    var selection = reader.read(pid: pid, codex: true, enableChromium: true)
+    while selection == nil && Date() < deadline {
+      RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+      selection = reader.read(pid: pid, codex: true, enableChromium: true)
+    }
+    let item = try XCTUnwrap(selection)
     XCTAssertEqual(item.selected, "重复")
     XCTAssertEqual(item.body?.confirmedEnd, true)
     XCTAssertEqual(item.textToRead(.selection), "重复")

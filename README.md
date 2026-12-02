@@ -49,7 +49,7 @@ swift test
 ./scripts/build-app.sh
 ```
 
-测试覆盖云端请求与音频解码、本机中文语音、播放控制和选区边界。要运行可选的真实选区测试，在独立 Chromium 窗口打开 `Tests/Fixtures/selection.html`，启用渲染器辅助功能，将该浏览器主进程 PID 设为 `READER_FIXTURE_PID` 后运行 `swift test`。也可另外设置 `READER_BROWSER_PID`，验证打开同一页面的第二个浏览器。要验证原生文本选区，用 `swift Tests/Fixtures/native.swift` 打开测试窗口，将其进程 PID 设为 `READER_NATIVE_PID`。
+测试覆盖云端请求与音频解码、本机中文语音、播放控制和选区边界。要运行可选的真实选区测试，在独立 Chromium 窗口打开 `Tests/Fixtures/selection.html`，将该浏览器主进程 PID 设为 `READER_FIXTURE_PID` 后运行 `swift test`。也可另外设置 `READER_BROWSER_PID`，验证打开同一页面的第二个浏览器。要验证原生文本选区，用 `swift Tests/Fixtures/native.swift` 打开测试窗口，将其进程 PID 设为 `READER_NATIVE_PID`。
 
 构建脚本优先使用可用的 Apple Development 签名，亦支持通过 `SIGN_IDENTITY` 指定签名身份，或用 `SIGN_IDENTITY=-` 进行本机临时签名。升级时请先退出菜单栏助手，再安装至同一路径。签名发生变化后，macOS 可能要求重新授权辅助功能或钥匙串。
 

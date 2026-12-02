@@ -76,11 +76,14 @@ enum AX {
     return CGRect(origin: origin, size: extent)
   }
 
-  static func webArea(_ root: AXUIElement, depth: Int = 0) -> AXUIElement? {
-    if role(root) == "AXWebArea" { return root }
-    guard depth < 14 else { return nil }
-    for child in children(root) {
-      if let web = webArea(child, depth: depth + 1) { return web }
+  static func webArea(_ root: AXUIElement) -> AXUIElement? {
+    var pending = [root]
+    var visited = 0
+    while visited < pending.count && visited < 160 {
+      let node = pending[visited]
+      visited += 1
+      if role(node) == "AXWebArea" { return node }
+      pending.append(contentsOf: children(node).prefix(100))
     }
     return nil
   }
@@ -281,18 +284,18 @@ enum SelectionGeometry {
 final class SelectionReader {
   static let bundleID = "com.openai.codex"
   private var pid: pid_t?
+  private var requestedRendererAccess = false
   private var window: AXUIElement?
   private var web: AXUIElement?
-  private var cached: ReadingSelection?
   private var attachment:
     (range: AXTextMarkerRange, node: AXUIElement, offset: CGPoint, viewport: AXUIElement)?
 
   func clear() {
     pid = nil
+    requestedRendererAccess = false
     attachment = nil
     window = nil
     web = nil
-    cached = nil
   }
 
   private func selectionBounds(
@@ -300,10 +303,11 @@ final class SelectionReader {
     window: AXUIElement, start: AXUIElement, end: AXUIElement, codex: Bool
   ) -> CGRect? {
     let previous = attachment.flatMap { CFEqual($0.range, range) ? $0 : nil }
-    let region = previous?.viewport ?? (codex
+    let transcript = codex
       ? AX.ancestors(start).first { AX.classes($0).contains("thread-scroll-container") }
-      : web)
-    guard let region, let viewportFrame = AX.frame(region), let windowFrame = AX.frame(window)
+      : nil
+    let region = previous?.viewport ?? transcript ?? web
+    guard let viewportFrame = AX.frame(region) ?? AX.frame(window), let windowFrame = AX.frame(window)
     else { return nil }
     let viewport = viewportFrame.intersection(windowFrame)
     guard !viewport.isEmpty else { return nil }
@@ -329,7 +333,7 @@ final class SelectionReader {
     return SelectionGeometry.bounds(in: frame, offset: offset, viewport: viewport)
   }
 
-  func read(pid: pid_t, codex: Bool) -> ReadingSelection? {
+  func read(pid: pid_t, codex: Bool, enableChromium: Bool = false) -> ReadingSelection? {
     if self.pid != pid {
       clear()
       self.pid = pid
@@ -337,28 +341,32 @@ final class SelectionReader {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.25)
     guard let w = AX.element(AX.get(app, "AXFocusedWindow")) else {
-      clear()
+      window = nil
+      web = nil
+      attachment = nil
       return nil
+    }
+    if enableChromium && !requestedRendererAccess {
+      requestedRendererAccess = true
+      // Chromium and Electron may expose only the native chrome until an AX client opts in.
+      AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+      AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
     }
     let focused = AX.element(AX.get(app, "AXFocusedUIElement"))
     if let focused, AX.secure(focused) { return nil }
     if !codex, let focused, let native = nativeSelection(focused, window: w, pid: pid) {
       return native
     }
-    if codex {
-      if window == nil || !CFEqual(window!, w) || web == nil {
-        web = AX.webArea(w)
-        window = w
-        cached = nil
-        attachment = nil
-      }
-    } else {
-      // Focus can move between browser tabs or between web views in the same window.
-      web = focused.flatMap { AX.ancestors($0).first { AX.role($0) == "AXWebArea" } }
-        ?? AX.webArea(w)
+    let focusedWeb = focused.flatMap {
+      AX.ancestors($0, limit: 16).first { AX.role($0) == "AXWebArea" }
     }
+    let sameWindow = window.map { CFEqual($0, w) } ?? false
+    let previousWeb = sameWindow ? web : nil
+    if !sameWindow { attachment = nil }
+    window = w
+    web = focusedWeb ?? (codex ? previousWeb : nil) ?? AX.webArea(w)
     guard let web, let selection = AX.range(AX.get(web, "AXSelectedTextMarkerRange")) else {
-      cached = nil
+      if focusedWeb == nil { self.web = nil }
       attachment = nil
       return nil
     }
@@ -367,7 +375,6 @@ final class SelectionReader {
     guard !CFEqual(start, end), let anchor = AX.owner(start, web: web),
       let last = AX.owner(end, web: web)
     else {
-      cached = nil
       attachment = nil
       return nil
     }
@@ -376,29 +383,23 @@ final class SelectionReader {
     guard let bounds = selectionBounds(
       range: selection, letter: letter, web: web, window: w, start: anchor, end: last, codex: codex)
     else { return nil }
-    if codex, let previous = cached, CFEqual(previous.element, web),
-      previous.position.matches(.markers(selection)), previous.bounds == bounds
-    {
-      return previous
-    }
     guard !AX.secure(anchor), !AX.secure(last),
       let selected = AX.string(selection, web: web), !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { return nil }
 
     var body: ReplyBoundary.Body?
     if codex {
-      guard ReplyBoundary.transcriptAnchor(anchor), let reply = ReplyBoundary.body(for: anchor),
+      if ReplyBoundary.transcriptAnchor(anchor), let reply = ReplyBoundary.body(for: anchor),
         AX.ancestors(last).contains(where: { node in
           reply.blocks.contains(where: { CFEqual($0, node) })
         })
-      else { return nil }
-      body = reply
+      {
+        body = reply
+      }
     }
-    let reading = ReadingSelection(
+    return ReadingSelection(
       pid: pid, element: web, position: .markers(selection), selected: selected,
       bounds: bounds, body: body)
-    if codex { cached = reading }
-    return reading
   }
 
   private func nativeSelection(_ element: AXUIElement, window: AXUIElement, pid: pid_t)

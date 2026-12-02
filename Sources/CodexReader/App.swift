@@ -2,7 +2,7 @@ import ApplicationServices
 import Combine
 import SwiftUI
 
-final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   private let playback = Playback()
   private let reader = SelectionReader()
   private let queue = DispatchQueue(label: "reader.accessibility", qos: .userInitiated)
@@ -108,7 +108,8 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     busy = true
     queue.async { [self] in
       let result = reader.read(
-        pid: app.processIdentifier, codex: app.bundleIdentifier == SelectionReader.bundleID)
+        pid: app.processIdentifier, codex: app.bundleIdentifier == SelectionReader.bundleID,
+        enableChromium: Self.usesChromium(app))
       DispatchQueue.main.async {
         self.busy = false
         self.present(
@@ -154,33 +155,21 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let safe = screen.visibleFrame.insetBy(dx: 6, dy: 6)
     let size = bubble.frame.size
     let x = min(max(anchor.minX, safe.minX), safe.maxX - size.width)
-    // The native selection toolbar normally opens above the line. Also avoid actionable
-    // controls when it flips below the selection near the top of the viewport.
-    let candidates = [
-      NSPoint(x: x, y: anchor.minY - size.height - 9), NSPoint(x: x, y: anchor.maxY + 10),
-      NSPoint(x: min(x + 150, safe.maxX - size.width), y: anchor.minY - size.height - 9),
-    ]
-    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
-    let app = AXUIElementCreateApplication(pid)
-    let origin = candidates.first { p in
-      let frame = CGRect(origin: p, size: size)
-      guard safe.contains(frame) else { return false }
-      return [frame.minX + 8, frame.midX, frame.maxX - 8].allSatisfy { px in
-        var hit: AXUIElement?
-        AXUIElementCopyElementAtPosition(
-          app, Float(px), Float(primary.frame.maxY - frame.midY), &hit)
-        guard let hit else { return true }
-        return !AX.ancestors(hit, limit: 4).contains {
-          ["AXButton", "AXMenuItem", "AXPopUpButton"].contains(AX.role($0))
-        }
-      }
-    }
-    guard let origin else {
-      bubble.orderOut(nil)
-      return
-    }
+    // Do the placement locally. A second accessibility hit test can lag the selection,
+    // or mistake the app's contextual selection controls for an obstruction.
+    let below = anchor.minY - size.height - 9
+    let above = anchor.maxY + 10
+    let y = below >= safe.minY ? below : above
+    let origin = NSPoint(x: x, y: min(max(y, safe.minY), safe.maxY - size.height))
     bubble.setFrameOrigin(origin)
     if !bubble.isVisible { bubble.orderFrontRegardless() }
+  }
+  private static func usesChromium(_ app: NSRunningApplication) -> Bool {
+    guard let id = app.bundleIdentifier else { return false }
+    return [
+      SelectionReader.bundleID, "com.microsoft.edgemac", "com.google.Chrome",
+      "com.brave.Browser", "com.operasoftware.Opera", "com.vivaldi.Vivaldi", "company.thebrowser.Browser",
+    ].contains { id == $0 || id.hasPrefix($0 + ".") }
   }
   @objc private func readSelection() {
     guard let item = selection, let app = NSWorkspace.shared.frontmostApplication,
@@ -191,7 +180,8 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     bubble.orderOut(nil)
     busy = true
     queue.async { [self] in
-      let current = reader.read(pid: app.processIdentifier, codex: inCodex)
+      let current = reader.read(
+        pid: app.processIdentifier, codex: inCodex, enableChromium: Self.usesChromium(app))
       let text = current.flatMap { item.matches($0) ? $0.textToRead(readingScope) : nil }
       DispatchQueue.main.async {
         self.busy = false
@@ -281,11 +271,15 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       window.title = "Codex 划词朗读"
       window.styleMask = [.titled, .closable]
       window.isReleasedWhenClosed = false
+      window.delegate = self
       window.center()
       preferences = window
     }
     NSApp.activate(ignoringOtherApps: true)
     preferences?.makeKeyAndOrderFront(nil)
+  }
+  func windowWillClose(_ notification: Notification) {
+    if NSApp.isActive { NSApp.deactivate() }
   }
   @objc private func quit() {
     playback.stop()
