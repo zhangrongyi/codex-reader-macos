@@ -95,13 +95,13 @@ final class ReaderTests: XCTestCase {
         in: frame.offsetBy(dx: 0, dy: -200), offset: offset, viewport: viewport))
     XCTAssertNil(SelectionGeometry.offset(in: .zero, visible: viewport, pointer: nil))
   }
-  func testChromiumSelectionWhenFixtureIsOpen() throws {
+  func testSelectionWhenFixturesAreOpen() throws {
     guard let raw = ProcessInfo.processInfo.environment["READER_FIXTURE_PID"], let pid = Int32(raw)
     else {
       throw XCTSkip(
         "Set READER_FIXTURE_PID to a Chromium process displaying Tests/Fixtures/selection.html")
     }
-    let item = try XCTUnwrap(SelectionReader().read(pid: pid))
+    let item = try XCTUnwrap(SelectionReader().read(pid: pid, codex: true))
     XCTAssertEqual(item.selected, "重复")
     XCTAssertEqual(item.body?.confirmedEnd, true)
     XCTAssertEqual(item.textToRead(.selection), "重复")
@@ -111,5 +111,14 @@ final class ReaderTests: XCTestCase {
     XCTAssertTrue(text.contains("print(42)"))
     XCTAssertTrue(text.hasSuffix("本条回复结束。"))
     XCTAssertFalse(text.contains("绝不能"))
+    let browserPID = ProcessInfo.processInfo.environment["READER_BROWSER_PID"].flatMap(Int32.init)
+    for browser in [pid, browserPID].compactMap({ $0 }) {
+      let browserSelection = try XCTUnwrap(SelectionReader().read(pid: browser, codex: false))
+      XCTAssertEqual(browserSelection.textToRead(.replyEnd), "重复")
+    }
+    if let raw = ProcessInfo.processInfo.environment["READER_NATIVE_PID"], let nativePID = Int32(raw) {
+      let native = try XCTUnwrap(SelectionReader().read(pid: nativePID, codex: false))
+      XCTAssertEqual(native.textToRead(.replyEnd), "聊天选区")
+    }
   }
 }

@@ -1,9 +1,11 @@
 import AVFoundation
+import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
   @ObservedObject var playback: Playback
   @AppStorage(ReadingScope.preferenceKey) var readingScope = ReadingScope.replyEnd
+  @AppStorage("cloudOutsideCodex") var cloudOutsideCodex = false
   @AppStorage("provider") var provider = SpeechProvider.current()
   @AppStorage("doubaoSpeaker") var speaker = DoubaoVoice.speakers[0].0
   @AppStorage("doubaoCustomSpeaker") var customSpeaker = ""
@@ -19,6 +21,8 @@ struct SettingsView: View {
   @AppStorage("degree") var degree = 1.0
   @State private var key = ""
   @State private var keyStatus = ""
+  @State private var loginStatus = SMAppService.mainApp.status
+  @State private var loginError = ""
   @State private var trusted = AXIsProcessTrusted()
   let preview: () -> Void
   let onModeChanged: () -> Void
@@ -29,10 +33,18 @@ struct SettingsView: View {
   var body: some View {
     Form {
       Section("划词朗读") {
-        Picker("朗读范围", selection: $readingScope) {
+        Picker("Codex 朗读范围", selection: $readingScope) {
           Text("仅读选中文字").tag(ReadingScope.selection)
           Text("从选区读到回复结尾").tag(ReadingScope.replyEnd)
         }.pickerStyle(.segmented)
+        Text("浏览器和其他应用仅读选中文字。").font(.caption)
+        Toggle("登录 Mac 后自动启动", isOn: Binding(
+          get: { loginStatus == .enabled || loginStatus == .requiresApproval },
+          set: setLaunchAtLogin))
+        if loginStatus == .requiresApproval {
+          Button("在系统设置中允许自动启动") { SMAppService.openSystemSettingsLoginItems() }
+        }
+        if !loginError.isEmpty { Text(loginError).font(.caption) }
         HStack {
           Label(
             trusted ? "辅助功能已授权" : "需要辅助功能权限来定位选区",
@@ -66,6 +78,7 @@ struct SettingsView: View {
             provider == .azure
               ? "朗读或试听时，文字会分段发送给 Azure Speech，按你的资源计费。" : "朗读或试听时，文字会分段发送给火山引擎豆包语音合成 2.0，使用你的额度。"
           ).font(.callout)
+          Toggle("在其他应用中也使用云端语音", isOn: $cloudOutsideCodex)
           if provider == .azure { TextField("资源区域", text: $region, prompt: Text("例如 eastasia")) }
           HStack {
             SecureField("API Key", text: $key, prompt: Text("输入新密钥"))
@@ -126,10 +139,25 @@ struct SettingsView: View {
         }
       }
     }.formStyle(.grouped).frame(
-      width: 500, height: provider == .doubao ? 600 : (provider == .azure ? 470 : 330)
+      width: 500, height: provider == .doubao ? 640 : (provider == .azure ? 530 : 390)
     )
     .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
       trusted = AXIsProcessTrusted()
+      loginStatus = SMAppService.mainApp.status
     }
+  }
+  private func setLaunchAtLogin(_ enabled: Bool) {
+    let service = SMAppService.mainApp
+    loginError = ""
+    do {
+      if enabled {
+        try service.register()
+      } else {
+        try service.unregister()
+      }
+    } catch {
+      loginError = error.localizedDescription
+    }
+    loginStatus = service.status
   }
 }

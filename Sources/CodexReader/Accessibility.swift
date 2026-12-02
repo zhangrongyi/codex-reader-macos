@@ -31,6 +31,22 @@ enum AX {
   static func marker(_ raw: CFTypeRef?) -> AXTextMarker? {
     typed(raw, AXTextMarkerGetTypeID(), AXTextMarker.self)
   }
+  static func textRange(_ element: AXUIElement) -> (CFTypeRef, CFRange)? {
+    guard let raw = get(element, "AXSelectedTextRange"),
+      let value = typed(raw, AXValueGetTypeID(), AXValue.self),
+      AXValueGetType(value) == .cfRange
+    else { return nil }
+    var range = CFRange()
+    guard AXValueGetValue(value, .cfRange, &range), range.location >= 0, range.length > 0 else {
+      return nil
+    }
+    return (raw, range)
+  }
+  static func secure(_ element: AXUIElement) -> Bool {
+    ancestors(element, limit: 20).contains {
+      role($0) == "AXSecureTextField" || get($0, "AXSubrole") as? String == "AXSecureTextField"
+    }
+  }
   static func role(_ e: AXUIElement) -> String { get(e, "AXRole") as? String ?? "" }
   static func classes(_ e: AXUIElement) -> [String] { get(e, "AXDOMClassList") as? [String] ?? [] }
   static func children(_ e: AXUIElement) -> [AXUIElement] {
@@ -185,16 +201,38 @@ enum ReadingScope: String {
 }
 
 struct ReadingSelection {
-  let range: AXTextMarkerRange
-  let web: AXUIElement
-  let window: AXUIElement
-  let first: AXUIElement
+  enum Position {
+    case markers(AXTextMarkerRange)
+    case text(CFRange)
+    case selectedText
+
+    func matches(_ other: Self) -> Bool {
+      switch (self, other) {
+      case let (.markers(a), .markers(b)): CFEqual(a, b)
+      case let (.text(a), .text(b)): a.location == b.location && a.length == b.length
+      case (.selectedText, .selectedText): true
+      default: false
+      }
+    }
+  }
+
+  let pid: pid_t
+  let element: AXUIElement
+  let position: Position
   let selected: String
   let bounds: CGRect
   let body: ReplyBoundary.Body?
 
+  func matches(_ other: Self) -> Bool {
+    pid == other.pid && CFEqual(element, other.element) && position.matches(other.position)
+      && selected == other.selected
+  }
+
   func textToRead(_ scope: ReadingScope) -> String? {
-    guard scope == .replyEnd, let body, body.confirmedEnd else { return selected }
+    guard scope == .replyEnd, let body, body.confirmedEnd,
+      case .markers(let range) = position
+    else { return selected }
+    let web = element
     var parts: [String] = []
     for (index, block) in body.blocks.enumerated() where index >= body.startBlock {
       // Use the table content itself, excluding its adjacent copy/export controls.
@@ -242,6 +280,7 @@ enum SelectionGeometry {
 
 final class SelectionReader {
   static let bundleID = "com.openai.codex"
+  private var pid: pid_t?
   private var window: AXUIElement?
   private var web: AXUIElement?
   private var cached: ReadingSelection?
@@ -249,6 +288,7 @@ final class SelectionReader {
     (range: AXTextMarkerRange, node: AXUIElement, offset: CGPoint, viewport: AXUIElement)?
 
   func clear() {
+    pid = nil
     attachment = nil
     window = nil
     web = nil
@@ -257,14 +297,13 @@ final class SelectionReader {
 
   private func selectionBounds(
     range: AXTextMarkerRange, letter: AXTextMarkerRange, web: AXUIElement,
-    window: AXUIElement, start: AXUIElement, end: AXUIElement
+    window: AXUIElement, start: AXUIElement, end: AXUIElement, codex: Bool
   ) -> CGRect? {
     let previous = attachment.flatMap { CFEqual($0.range, range) ? $0 : nil }
-    guard
-      let region = previous?.viewport
-        ?? AX.ancestors(start).first(where: {
-          AX.classes($0).contains("thread-scroll-container")
-        }), let viewportFrame = AX.frame(region), let windowFrame = AX.frame(window)
+    let region = previous?.viewport ?? (codex
+      ? AX.ancestors(start).first { AX.classes($0).contains("thread-scroll-container") }
+      : web)
+    guard let region, let viewportFrame = AX.frame(region), let windowFrame = AX.frame(window)
     else { return nil }
     let viewport = viewportFrame.intersection(windowFrame)
     guard !viewport.isEmpty else { return nil }
@@ -290,63 +329,91 @@ final class SelectionReader {
     return SelectionGeometry.bounds(in: frame, offset: offset, viewport: viewport)
   }
 
-  func read(pid: pid_t) -> ReadingSelection? {
+  func read(pid: pid_t, codex: Bool) -> ReadingSelection? {
+    if self.pid != pid {
+      clear()
+      self.pid = pid
+    }
     let app = AXUIElementCreateApplication(pid)
-    AXUIElementSetMessagingTimeout(app, 0.4)
+    AXUIElementSetMessagingTimeout(app, 0.25)
     guard let w = AX.element(AX.get(app, "AXFocusedWindow")) else {
       clear()
       return nil
     }
-    if window == nil || !CFEqual(window!, w) || web == nil {
-      web = AX.webArea(w)
-      window = w
-      cached = nil
+    let focused = AX.element(AX.get(app, "AXFocusedUIElement"))
+    if let focused, AX.secure(focused) { return nil }
+    if !codex, let focused, let native = nativeSelection(focused, window: w, pid: pid) {
+      return native
+    }
+    if codex {
+      if window == nil || !CFEqual(window!, w) || web == nil {
+        web = AX.webArea(w)
+        window = w
+        cached = nil
+        attachment = nil
+      }
+    } else {
+      // Focus can move between browser tabs or between web views in the same window.
+      web = focused.flatMap { AX.ancestors($0).first { AX.role($0) == "AXWebArea" } }
+        ?? AX.webArea(w)
     }
     guard let web, let selection = AX.range(AX.get(web, "AXSelectedTextMarkerRange")) else {
       cached = nil
+      attachment = nil
       return nil
     }
     let start = AXTextMarkerRangeCopyStartMarker(selection)
     let end = AXTextMarkerRangeCopyEndMarker(selection)
-    guard !CFEqual(start, end), let anchor = AX.owner(start, web: web) else {
+    guard !CFEqual(start, end), let anchor = AX.owner(start, web: web),
+      let last = AX.owner(end, web: web)
+    else {
       cached = nil
+      attachment = nil
       return nil
     }
     let next = AX.marker(AX.param(web, "AXNextTextMarkerForTextMarker", start)) ?? end
     let letter = AXTextMarkerRangeCreate(nil, start, next)
-    guard let last = AX.owner(end, web: web),
-      let bounds = selectionBounds(
-        range: selection, letter: letter, web: web, window: w, start: anchor, end: last)
-    else {
-      cached = nil
-      return nil
-    }
-    if let previous = cached, CFEqual(previous.range, selection), previous.bounds == bounds {
+    guard let bounds = selectionBounds(
+      range: selection, letter: letter, web: web, window: w, start: anchor, end: last, codex: codex)
+    else { return nil }
+    if codex, let previous = cached, CFEqual(previous.element, web),
+      previous.position.matches(.markers(selection)), previous.bounds == bounds
+    {
       return previous
     }
-    guard ReplyBoundary.transcriptAnchor(anchor), let selected = AX.string(selection, web: web),
-      !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    else {
-      cached = nil
-      return nil
-    }
-    guard let body = ReplyBoundary.body(for: anchor) else {
-      cached = nil
-      return nil
-    }
-    // Never allow even a selected-only fallback to span more than one assistant reply.
-    guard
-      AX.ancestors(last).contains(where: { node in
-        body.blocks.contains(where: { CFEqual($0, node) })
-      })
-    else {
-      cached = nil
-      return nil
+    guard !AX.secure(anchor), !AX.secure(last),
+      let selected = AX.string(selection, web: web), !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { return nil }
+
+    var body: ReplyBoundary.Body?
+    if codex {
+      guard ReplyBoundary.transcriptAnchor(anchor), let reply = ReplyBoundary.body(for: anchor),
+        AX.ancestors(last).contains(where: { node in
+          reply.blocks.contains(where: { CFEqual($0, node) })
+        })
+      else { return nil }
+      body = reply
     }
     let reading = ReadingSelection(
-      range: selection, web: web, window: w, first: anchor, selected: selected, bounds: bounds,
-      body: body)
-    cached = reading
+      pid: pid, element: web, position: .markers(selection), selected: selected,
+      bounds: bounds, body: body)
+    if codex { cached = reading }
     return reading
+  }
+
+  private func nativeSelection(_ element: AXUIElement, window: AXUIElement, pid: pid_t)
+    -> ReadingSelection?
+  {
+    guard let selected = AX.get(element, "AXSelectedText") as? String,
+      !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      let viewport = AX.frame(window)
+    else { return nil }
+    let range = AX.textRange(element)
+    let exact = range.flatMap { AX.rect(AX.param(element, "AXBoundsForRange", $0.0)) }
+    let frame = exact.flatMap { $0.isEmpty ? nil : $0 } ?? AX.frame(element)
+    guard let bounds = frame?.intersection(viewport), !bounds.isEmpty else { return nil }
+    let position = range.map { ReadingSelection.Position.text($0.1) } ?? .selectedText
+    return ReadingSelection(
+      pid: pid, element: element, position: position, selected: selected, bounds: bounds, body: nil)
   }
 }

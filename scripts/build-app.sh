@@ -23,11 +23,19 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>CFBundleExecutable</key><string>CodexReader</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.2.0</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>1.3.0</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
-<key>NSAccessibilityUsageDescription</key><string>定位你在 Codex 回复中选中的文字并从这里朗读。</string>
+<key>NSAccessibilityUsageDescription</key><string>定位你在当前应用选中的文字，以便点击朗读。</string>
+<key>NSServices</key>
+<array><dict>
+<key>NSMenuItem</key><dict><key>default</key><string>划词朗读：朗读选中文字</string></dict>
+<key>NSMessage</key><string>readSelectedText</string>
+<key>NSRequiredContext</key><dict/>
+<key>NSPortName</key><string>CodexReader</string>
+<key>NSSendTypes</key><array><string>public.utf8-plain-text</string></array>
+</dict></array>
 </dict></plist>
 PLIST
 identity="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/"Apple Development:/ && !id { id=$2 } END { print id }')}"

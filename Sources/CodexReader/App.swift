@@ -9,7 +9,7 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var busy = false
   private var timer: Timer?
   private var selection: ReadingSelection?
-  private var dismissed: AXTextMarkerRange?
+  private var dismissed: ReadingSelection?
   private var menuItem: NSStatusItem!
   private let bubble = NSPanel(
     contentRect: NSRect(x: 0, y: 0, width: 126, height: 30),
@@ -24,6 +24,7 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.accessory)
+    NSApp.servicesProvider = self
     UserDefaults.standard.register(defaults: ["pitch": 1.0, "degree": 1.0, "style": "calm"])
     menuItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     menuItem.button?.image = NSImage(
@@ -95,7 +96,7 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private func sample() {
     guard !busy else { return }
     guard let app = NSWorkspace.shared.frontmostApplication,
-      app.bundleIdentifier == SelectionReader.bundleID,
+      app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
       AXIsProcessTrusted()
     else {
       if selection != nil { readerClear() }
@@ -106,7 +107,8 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     if NSEvent.pressedMouseButtons != 0 { return }
     busy = true
     queue.async { [self] in
-      let result = reader.read(pid: app.processIdentifier)
+      let result = reader.read(
+        pid: app.processIdentifier, codex: app.bundleIdentifier == SelectionReader.bundleID)
       DispatchQueue.main.async {
         self.busy = false
         self.present(
@@ -124,7 +126,7 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       dismissed = nil
       return
     }
-    if let dismissed, CFEqual(dismissed, item.range) {
+    if let dismissed, dismissed.matches(item) {
       bubble.orderOut(nil)
       return
     }
@@ -133,7 +135,7 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let toEnd = scope == .replyEnd && item.body?.confirmedEnd == true
     button.title = toEnd ? "从这里朗读" : "仅读选区"
     button.toolTip = toEnd ? "从选区首字读到本条回复结尾" : "只朗读当前选中的文字"
-    if bubble.isVisible, let previous, CFEqual(previous.range, item.range),
+    if bubble.isVisible, let previous, previous.matches(item),
       previous.bounds == item.bounds
     {
       return
@@ -182,22 +184,50 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
   @objc private func readSelection() {
     guard let item = selection, let app = NSWorkspace.shared.frontmostApplication,
-      app.bundleIdentifier == SelectionReader.bundleID
+      app.processIdentifier == item.pid
     else { return }
-    // Revalidate the selection at click time before authorizing any cloud synthesis.
-    guard let current = queue.sync(execute: { reader.read(pid: app.processIdentifier) }),
-      CFEqual(item.range, current.range)
-    else {
-      present(nil)
-      return
-    }
-    dismissed = current.range
+    let inCodex = app.bundleIdentifier == SelectionReader.bundleID
+    let readingScope = ReadingScope.current()
     bubble.orderOut(nil)
-    guard let text = current.textToRead(.current()) else {
-      popupError("无法确认回复结尾。请选中完整范围。", fallback: current.selected)
+    busy = true
+    queue.async { [self] in
+      let current = reader.read(pid: app.processIdentifier, codex: inCodex)
+      let text = current.flatMap { item.matches($0) ? $0.textToRead(readingScope) : nil }
+      DispatchQueue.main.async {
+        self.busy = false
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+          let current, item.matches(current)
+        else {
+          self.present(nil)
+          return
+        }
+        self.dismissed = current
+        guard let text else {
+          self.popupError("无法确认回复结尾。请选中完整范围。", fallback: current.selected)
+          return
+        }
+        self.speak(text, useOfflineVoice: !inCodex && !Self.cloudOutsideCodex)
+      }
+    }
+  }
+  private static var cloudOutsideCodex: Bool {
+    UserDefaults.standard.bool(forKey: "cloudOutsideCodex")
+  }
+  @objc func readSelectedText(
+    _ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>
+  ) {
+    guard let text = pasteboard.string(forType: .string),
+      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
+      error.pointee = "请先选中文字。"
       return
     }
-    speak(text)
+    // Services supplies only the selection explicitly sent by the source app.
+    DispatchQueue.main.async { [weak self] in
+      self?.bubble.orderOut(nil)
+      self?.dismissed = self?.selection
+      self?.speak(text, useOfflineVoice: !Self.cloudOutsideCodex)
+    }
   }
   private func popupError(_ message: String, fallback: String? = nil) {
     let alert = NSAlert()
@@ -210,9 +240,9 @@ final class ReaderDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       alert.runModal()
     }
   }
-  private func speak(_ text: String) {
+  private func speak(_ text: String, useOfflineVoice: Bool = false) {
     let d = UserDefaults.standard
-    let provider = SpeechProvider.current(d)
+    let provider = useOfflineVoice ? .local : SpeechProvider.current(d)
     do {
       let options = VoiceOptions(
         provider: provider, voiceID: d.string(forKey: "voiceID") ?? "",
